@@ -1,0 +1,70 @@
+<!doctype html><html lang="th"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>AR Digital Battle</title><link rel="stylesheet" href="style.css"><body><main>
+<section id="login"><h1>🔐 ห้องควบคุม</h1><input id="pw" type="password" placeholder="รหัสผู้ดูแล" inputmode="numeric"><button id="in">เข้าสู่ระบบ</button><p><a href="index.html">กลับหน้าผู้เล่น</a></p></section>
+<section id="panel" hidden><div id="controls"><input id="room" placeholder="รหัสห้อง เช่น P4A">
+<button data-c="create">🏗️ สร้างห้อง</button><button id="open">เปิดห้อง</button><button data-c="start">🚀 เริ่ม / เล่นต่อ</button><button data-c="pause">⏸️ พัก</button>
+<button data-c="end">🏁 จบเกม</button><button data-c="reset">♻️ รีเซ็ต</button><br><input id="msg" placeholder="ข้อความประกาศ"><button id="send">ส่งประกาศ</button>
+<br><label>⏱ วินาทีต่อข้อ <input id="per" type="number" min="5" value="20"></label><label>เวลาเกม (นาที) <input id="mins" type="number" min="1" value="10"></label><button id="setT">💾 บันทึกเวลา</button><br><button id="layout">สลับเลย์เอาต์</button><button id="full">โหมดถ่ายทอดสด</button></div>
+<h1 id="title">TEAM BLUE VS TEAM RED</h1><div class="bar"><b id="status"></b><b id="time"></b></div><p id="news"></p><button id="exit" hidden>✕ ออก</button><div class="cams" id="cams"></div></section></main>
+<script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.45.4/dist/umd/supabase.js"></script><script src="config.js"></script><script src="fx.js"></script>
+<script>
+let key, room, timer, last; const peers = {};
+async function cmd(c, team=null, val=null, code=room){
+  const {data,error} = await db.rpc('arb_admin',{p_key:key,p_room:code,p_cmd:c,p_team:team,p_val:val});
+  if (error) { alert(error.message); return; }
+  if (code===room && data) render(data);
+  return true;
+}
+$('in').onclick = async () => { key = $('pw').value;
+  if (await cmd('state',null,null,'')) { $('login').hidden = true; $('panel').hidden = false; } };
+for (const t of ['blue','red']) {
+  const d = document.createElement('div'); d.className = 'team '+(t==='red'?'r':''); d.id = t;
+  d.innerHTML = `<h2>TEAM ${t.toUpperCase()}</h2><video autoplay muted playsinline></video><h2 class="s"></h2><p class="i"></p>
+  <div class="ctl"><button data-a="cam">ดูกล้อง</button><button data-a="lock">พัก/ปลด</button><button data-a="5">+5</button><button data-a="-5">−5</button><button data-a="skip">ข้ามด่าน</button></div>`;
+  d.onclick = e => e.target.dataset.a && act(t, e.target.dataset.a);
+  $('cams').append(d);
+}
+async function act(t,a){
+  if (!room) return;
+  if (a==='cam') {
+    peers[t]?.pc.close(); const pc = rtc(); peers[t] = {pc};
+    pc.addTransceiver('video',{direction:'recvonly'});
+    pc.ontrack = e => $(t).querySelector('video').srcObject = e.streams[0] || new MediaStream([e.track]);
+    await pc.setLocalDescription(await pc.createOffer()); await gathered(pc);
+    return cmd('offer',t,JSON.stringify(pc.localDescription));
+  }
+  if (a==='lock') return cmd('lock',t);
+  if (a==='skip') return confirm('ข้ามด่านของทีมนี้?') && cmd('skip',t);
+  cmd('score',t,a);
+}
+function open_(code){ room = code; last = ''; clearTimeout(timer);
+  Object.values(peers).forEach(p=>p.pc.close()); document.querySelectorAll('video').forEach(v=>v.srcObject=null); loop(); }
+$('open').onclick = () => open_($('room').value.trim().toUpperCase());
+document.querySelectorAll('[data-c]').forEach(b => b.onclick = async () => {
+  const c = b.dataset.c, code = $('room').value.trim().toUpperCase();
+  if (!code || (['end','reset'].includes(c) && !confirm('ยืนยัน '+b.textContent+'?'))) return;
+  if (await cmd(c,null,null,code) && c==='create') open_(code);
+});
+$('send').onclick = () => room && cmd('msg',null,$('msg').value);
+$('layout').onclick = () => $('cams').classList.toggle('main');
+const live = v => { document.body.classList.toggle('live',v); $('exit').hidden=!v; };
+$('full').onclick = () => { live(true); document.documentElement.requestFullscreen?.(); };
+$('exit').onclick = () => { live(false); if (document.fullscreenElement) document.exitFullscreen(); };
+document.onfullscreenchange = () => document.fullscreenElement || live(false);
+$('setT').onclick = async () => room && await cmd('time',null,(+$('per').value||20)+','+(+$('mins').value||10)) && FX.banner('✅ บันทึกแล้ว');
+function render(r){
+  $('status').textContent = `ห้อง ${r.code}: ${r.status}`; $('news').textContent = r.msg;
+  if (last==='') { $('per').value = r.per; } $('time').textContent = clock(r.left);
+  for (const t of r.teams || []) {
+    const d = $(t.team), p = peers[t.team];
+    d.querySelector('.s').textContent = `⭐ ${t.score} คะแนน | ข้อ ${t.qidx+1}`;
+    d.querySelector('.i').textContent = `PIN ${t.pin} | แม่นยำ ${t.attempts?Math.round(t.correct*100/t.attempts):0}% | ${t.online?'ออนไลน์':'ออฟไลน์'}${t.locked?' | ถูกพัก':''}`;
+    if (p && t.answer && !p.done) { p.done = true; p.pc.setRemoteDescription(JSON.parse(t.answer)).catch(console.error); }
+  }
+  if (r.status==='ended' && last && last!=='ended') {
+    const [x,y] = [...r.teams].sort((m,n)=>n.score-m.score);
+    FX.banner(x.score===y.score ? '🤝 เสมอกัน' : '🏆 TEAM '+x.team.toUpperCase()+' ชนะ!'); FX.win();
+  }
+  last = r.status;
+}
+async function loop(){ if (room) await cmd('state'); timer = setTimeout(loop,1500); }
+</script>

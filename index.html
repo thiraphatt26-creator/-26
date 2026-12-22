@@ -1,0 +1,97 @@
+<!doctype html><html lang="th"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>AR Digital Battle</title><link rel="stylesheet" href="style.css"><body><main>
+<a id="gear" href="admin.html" title="ผู้ดูแลระบบ" aria-label="ผู้ดูแลระบบ">⚙</a><section id="join"><h1>AR DIGITAL BATTLE</h1><p>ศึกพิชิตโลกดิจิทัล</p>
+<input id="room" placeholder="รหัสห้อง"><input id="team" type="hidden" value="blue"><div class="vs"><button class="tile b sel" data-t="blue">⚡<br>ทีมสายฟ้า</button><i>VS</i><button class="tile r" data-t="red">🔥<br>ทีมเพลิง</button></div>
+<input id="pin" placeholder="PIN ทีม" inputmode="numeric"><button id="go">เข้าสู่สนาม</button><p id="err" role="alert"></p></section>
+<section id="game" hidden><video id="cam" autoplay muted playsinline></video><div id="arena"><canvas id="view"></canvas>
+<div id="top"><div class="bar"><span id="time"></span><b id="stage"></b><span id="score"></span></div><div id="prog"></div><div id="q"></div><div id="qt"></div>
+<p id="note" role="status"></p><p id="eye" hidden>📡 กรรมการขอดูกล้อง</p></div>
+<div id="tools"><button id="rot">🔄 หมุนกล้อง</button><button id="snd">🔊 เสียง</button></div><div id="cards"></div><div id="dot"></div></div></section></main>
+<script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.45.4/dist/umd/supabase.js"></script><script src="config.js"></script><script src="fx.js"></script>
+<script>
+let me, st, stream, pc, lastOffer, shown, busy, over, since, flash='';
+document.querySelectorAll('.tile').forEach(b => b.onclick = () => { $('team').value = document.body.className = b.dataset.t;
+  document.querySelectorAll('.tile').forEach(x => x.classList.toggle('sel', x===b)); });
+$('go').onclick = async () => {
+  me = {p_room:$('room').value.trim().toUpperCase(), p_team:$('team').value, p_pin:$('pin').value.trim()};
+  const {data,error} = await db.rpc('arb_state', me);
+  if (error || !data) return $('err').textContent = error ? 'เชื่อมต่อไม่ได้: '+error.message : 'รหัสห้องหรือ PIN ไม่ถูกต้อง';
+  $('join').hidden = true; $('gear').hidden = true; $('game').hidden = false;
+  await camera(); loop();
+};
+let rot=0, out, qEnd=0, lastTick;
+try { rot = +localStorage.rot || 0; } catch {}
+$('rot').onclick = () => { rot=(rot+90)%360; try { localStorage.rot=rot; } catch {} };
+$('snd').onclick = () => $('snd').textContent = FX.mute() ? '🔇 ปิดเสียง' : '🔊 เสียง';
+async function camera(){
+  const v=$('cam'), c=$('view'), g=c.getContext('2d');
+  try {
+    stream = await navigator.mediaDevices.getUserMedia({video:{facingMode:'user',width:{ideal:1280}}});
+    v.srcObject = stream; await v.play();
+  } catch { flash='เปิดกล้องไม่ได้ กรุณาอนุญาตกล้อง หรือแตะการ์ดเพื่อตอบ'; return; }
+  const draw = () => {
+    const k=Math.min(1,960/Math.max(c.clientWidth,c.clientHeight)), W=Math.round(c.clientWidth*k), H=Math.round(c.clientHeight*k);
+    if (c.width!==W || c.height!==H) { c.width=W; c.height=H; }
+    const vw=v.videoWidth, vh=v.videoHeight, side=rot%180, s=Math.max(W/(side?vh:vw), H/(side?vw:vh));
+    if (vw) { g.save(); g.translate(W/2,H/2); g.scale(-1,1); g.rotate(rot*Math.PI/180); g.drawImage(v,-vw*s/2,-vh*s/2,vw*s,vh*s); g.restore(); }
+    requestAnimationFrame(draw);
+  };
+  draw(); out = c.captureStream ? c.captureStream(20) : stream;
+  try {
+    const base='https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@0.10.14';
+    const {HandLandmarker,FilesetResolver} = await import(base+'/vision_bundle.mjs');
+    const hand = await HandLandmarker.createFromOptions(await FilesetResolver.forVisionTasks(base+'/wasm'),{runningMode:'VIDEO',numHands:1,
+      baseOptions:{modelAssetPath:'https://storage.googleapis.com/mediapipe-models/hand_landmarker/hand_landmarker/float16/1/hand_landmarker.task'}});
+    const track = () => {
+      const p = c.width ? hand.detectForVideo(c, performance.now()).landmarks[0]?.[8] : null;
+      $('dot').style.display = p ? 'block' : 'none';
+      let hit=null;
+      if (p) {
+        $('dot').style.left=p.x*100+'%'; $('dot').style.top=p.y*100+'%';
+        const el=document.elementsFromPoint(p.x*innerWidth, p.y*innerHeight); hit=el.find(e=>e.classList.contains('card'));
+      }
+      if (hit!==over) { over?.style.setProperty('--p','0%'); over=hit; since=performance.now(); if (hit) FX.hover(); }
+      else if (hit && !busy) { const n=(performance.now()-since)/12; hit.style.setProperty('--p',n+'%'); if (n>=100) { since=performance.now(); hit.click(); } }
+      requestAnimationFrame(track);
+    };
+    track();
+  } catch { flash='ระบบจับมือใช้ไม่ได้ ให้แตะการ์ดแทน'; }
+}
+setInterval(() => {
+  const s = st?.q?.prompt ? Math.max(0,Math.ceil((qEnd-Date.now())/1000)) : null;
+  $('qt').textContent = s ?? ''; $('qt').className = s!==null && s<=5 ? 'hot' : '';
+  if (s && s<=5 && s!==lastTick) FX.tick(); lastTick=s;
+},200);
+async function pick(i){
+  if (busy) return; busy = true;
+  const {data,error} = await db.rpc('arb_submit', {...me, p_try:st.attempts, p_choice:i});
+  flash = error ? 'ส่งคำตอบไม่สำเร็จ ลองอีกครั้ง' : data ? '⚡ ถูกต้อง +10' : data===false ? 'ยังไม่ใช่ ลองใหม่ −2' : '';
+  setTimeout(()=>flash='', 2000);
+  FX.answer(data);
+  await refresh(); busy = false;
+}
+addEventListener('keydown', e => document.querySelectorAll('.card')[e.key-1]?.click());
+async function answer(offer){
+  lastOffer = offer; $('eye').hidden = false; pc?.close(); pc = rtc();
+  await pc.setRemoteDescription(JSON.parse(offer));
+  out?.getTracks().forEach(t => pc.addTrack(t, out));
+  await pc.setLocalDescription(await pc.createAnswer()); await gathered(pc);
+  await db.rpc('arb_answer', {...me, p_sdp:JSON.stringify(pc.localDescription)});
+}
+async function refresh(){
+  const {data,error} = await db.rpc('arb_state', me);
+  if (error || !data) { $('note').textContent = 'สัญญาณหลุด กำลังเชื่อมต่อใหม่'; return; }
+  if (st && data.qidx>st.qidx && !busy) FX.next();
+  st = data; const q = st.q; qEnd = Date.now()+st.qleft*1000; FX.state(st);
+  $('time').textContent = '⏱ '+clock(st.left); $('score').textContent = st.score+' คะแนน';
+  $('stage').textContent = q?.stage ? `ด่าน ${q.stage}: ${STAGES[q.stage-1]}` : '';
+  $('note').textContent = flash || st.msg;
+  const live = q && q.prompt;
+  const wait = st.done ? '🏆 พิชิตครบทุกด่านแล้ว!' : st.locked ? 'ทีมถูกพักชั่วคราว' : {waiting:'รอกรรมการเริ่มเกม',paused:'พักเกม',ended:'จบการแข่งขัน'}[st.status] || 'หมดเวลา';
+  $('q').textContent = live ? q.icon+' '+q.prompt : wait;
+  const key = live ? q.prompt : '';
+  if (key !== shown) { shown = key; over = null; $('cards').replaceChildren(...(live ? q.choices : []).map((c,i) => {
+    const b = document.createElement('button'); b.className='card'; b.textContent=c; b.onclick=()=>pick(i); return b; })); }
+  if (st.offer && st.offer !== lastOffer) answer(st.offer).catch(console.error);
+}
+async function loop(){ await refresh().catch(console.error); setTimeout(loop,1500); }
+</script>
